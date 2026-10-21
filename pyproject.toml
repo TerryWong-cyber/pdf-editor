@@ -5,6 +5,7 @@ description = "Non-destructive layout-aware PDF editing API"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.116,<1",
+  "httpx>=0.28,<1",
   "mcp>=1.26,<2",
   "pillow>=11,<13",
   "pydantic-settings>=2.10,<3",
@@ -15,7 +16,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-  "httpx>=0.28,<1",
   "pytest>=8.4,<9",
   "ruff>=0.12,<1",
 ]

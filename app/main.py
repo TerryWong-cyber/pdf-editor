@@ -2,9 +2,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.dependencies import get_storage
+from app.file_service_client import FileServiceError
 from app.routers.documents import router
 from app.security import IdentityMiddleware
 
@@ -33,6 +35,17 @@ def create_app() -> FastAPI:
         description="Non-destructive page-level PDF editing and export.",
         lifespan=lifespan,
     )
+
+    @application.exception_handler(FileServiceError)
+    async def file_service_error(request, exc):
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "detail": exc.code,
+                **({"file_id": exc.file_id} if hasattr(exc, "file_id") else {}),
+            },
+        )
+
     application.add_middleware(IdentityMiddleware)
     application.add_middleware(
         CORSMiddleware,

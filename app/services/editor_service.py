@@ -12,7 +12,7 @@ from fastapi import HTTPException, UploadFile
 
 from app.agent_schemas import AgentExportRequest, AgentSourcePage, SpanReplacement
 from app.config import settings
-from app.download_links import signed_export_url
+from app.file_service_client import FileServiceClient
 from app.schemas import (
     DocumentMetadata,
     ExportRequest,
@@ -22,7 +22,6 @@ from app.schemas import (
     TextEdit,
     TextRunEdit,
 )
-from app.security import principal
 from app.services.pdf_service import PdfService
 from app.services.storage import FileStorage, safe_pdf_filename
 
@@ -34,6 +33,14 @@ class EditorService:
         with self.database() as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, metadata TEXT NOT NULL)"
+            )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS file_service_exports "
+                "(id TEXT PRIMARY KEY, file_id TEXT NOT NULL)"
+            )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS file_service_assets "
+                "(id TEXT PRIMARY KEY, file_id TEXT NOT NULL)"
             )
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS drafts "
@@ -57,6 +64,13 @@ class EditorService:
         try:
             self.pdf.validate_signature(path)
             metadata = self.pdf.inspect(document_id, path, filename)
+            remote = FileServiceClient()
+            artifact = await remote.publish(
+                path, filename, "application/pdf", {"source": "pdf-editor", "kind": "original"}
+            )
+            metadata = metadata.model_copy(
+                update={"file_id": artifact["file_id"], "files": [artifact]}
+            )
             with self.database() as connection:
                 connection.execute(
                     "INSERT INTO documents VALUES (?, ?)",
@@ -68,15 +82,28 @@ class EditorService:
             raise
 
     def document(self, document_id: str) -> DocumentMetadata:
-        path = self.storage.original_path(document_id)
         with self.database() as connection:
             row = connection.execute(
                 "SELECT metadata FROM documents WHERE id = ?", (document_id,)
             ).fetchone()
         if row:
             return DocumentMetadata.model_validate_json(row[0])
-        # Existing uploads remain usable after upgrading; original filename was not persisted.
-        return self.pdf.inspect(document_id, path, "document.pdf")
+        raise HTTPException(404, "document not found")
+
+    def remember_asset(self, asset_id: str, file_id: str) -> None:
+        with self.database() as connection:
+            connection.execute(
+                "INSERT INTO file_service_assets VALUES (?, ?)", (asset_id, file_id)
+            )
+
+    async def asset_content(self, asset_id: str):
+        with self.database() as connection:
+            row = connection.execute(
+                "SELECT file_id FROM file_service_assets WHERE id = ?", (asset_id,)
+            ).fetchone()
+        if row is None:
+            raise HTTPException(404, "asset not found")
+        return await FileServiceClient().content_response(row[0], download=False)
 
     async def import_export(self, export_id: str, filename: str) -> DocumentMetadata:
         path = self.storage.export_path(export_id)
@@ -109,20 +136,32 @@ class EditorService:
         export_id, destination = self.storage.allocate_export()
         filename = safe_pdf_filename(request.filename, "edited-copy.pdf")
         results = self.pdf.compose(request.model_copy(update={"filename": filename}), destination)
-        url, expires = signed_export_url(export_id, filename, principal.get())
+        remote = FileServiceClient()
+        artifact = remote.publish_sync(
+            destination, filename, "application/pdf", {"source": "pdf-editor", "kind": "export"}
+        )
+        with self.database() as connection:
+            connection.execute(
+                "INSERT INTO file_service_exports VALUES (?, ?)", (export_id, artifact["file_id"])
+            )
         return ExportResponse(
             id=export_id,
             filename=filename,
             page_count=len(request.pages),
             download_url=(
-                f"/api/v1/exports/{export_id}/download?{urlencode({'filename': filename})}"
+                f"/api/v1/exports/{export_id}/download?"
+                f"{urlencode({'filename': filename})}"
             ),
-            files=[FileArtifact(
-                file_url=url, filename=filename, mime_type="application/pdf",
-                size_bytes=destination.stat().st_size, expires_at=expires,
-            )],
+            files=[FileArtifact(**artifact)],
             text_edit_results=results,
         )
+
+    def export_file_id(self, export_id: str) -> str | None:
+        with self.database() as connection:
+            row = connection.execute(
+                "SELECT file_id FROM file_service_exports WHERE id = ?", (export_id,)
+            ).fetchone()
+        return row[0] if row else None
 
     def agent_export(self, request: AgentExportRequest) -> dict:
         self.validate(request)

@@ -2,11 +2,12 @@ import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from starlette.datastructures import Headers
 
 from app.config import settings
 from app.dependencies import get_editor_service, get_pdf_service, get_storage
+from app.file_service_client import FileServiceClient
 from app.schemas import (
     DocumentMetadata,
     EditedPreviewRequest,
@@ -19,7 +20,7 @@ from app.schemas import (
 )
 from app.services.editor_service import EditorService
 from app.services.pdf_service import PdfService
-from app.services.storage import FileStorage, safe_pdf_filename
+from app.services.storage import FileStorage
 from app.url_files import fetch_file
 
 router = APIRouter()
@@ -165,19 +166,26 @@ async def upload_watermark(
             detail="watermark exceeds 20 MB limit",
         )
     watermark_id, destination = storage.allocate_watermark()
-    return pdf_service.create_watermark(content, filename, destination, watermark_id)
+    result = pdf_service.create_watermark(content, filename, destination, watermark_id)
+    central = FileServiceClient()
+    try:
+        artifact = await central.publish(
+            destination,
+            filename + ".png",
+            "image/png",
+            {"source": "pdf-editor", "kind": "watermark"},
+        )
+        get_editor_service().remember_asset(result.id, artifact["file_id"])
+        result = result.model_copy(update={"file_id": artifact["file_id"], "files": [artifact]})
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    return result
 
 
 @router.get("/watermarks/{watermark_id}/preview")
-def watermark_preview(
-    watermark_id: str,
-    storage: Annotated[FileStorage, Depends(get_storage)],
-) -> FileResponse:
-    return FileResponse(
-        storage.watermark_path(watermark_id),
-        media_type="image/png",
-        headers={"Cache-Control": "private, max-age=3600"},
-    )
+async def watermark_preview(watermark_id: str):
+    return await get_editor_service().asset_content(watermark_id)
 
 
 @router.post(
@@ -211,19 +219,26 @@ async def upload_image(
             detail="image exceeds 30 MB limit",
         )
     image_id, destination = storage.allocate_image()
-    return pdf_service.create_image_asset(content, filename, destination, image_id)
+    result = pdf_service.create_image_asset(content, filename, destination, image_id)
+    central = FileServiceClient()
+    try:
+        artifact = await central.publish(
+            destination,
+            filename + ".png",
+            "image/png",
+            {"source": "pdf-editor", "kind": "image"},
+        )
+        get_editor_service().remember_asset(result.id, artifact["file_id"])
+        result = result.model_copy(update={"file_id": artifact["file_id"], "files": [artifact]})
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    return result
 
 
 @router.get("/images/{image_id}/preview")
-def image_preview(
-    image_id: str,
-    storage: Annotated[FileStorage, Depends(get_storage)],
-) -> FileResponse:
-    return FileResponse(
-        storage.image_path(image_id),
-        media_type="image/png",
-        headers={"Cache-Control": "private, max-age=3600"},
-    )
+async def image_preview(image_id: str):
+    return await get_editor_service().asset_content(image_id)
 
 
 @router.post("/previews")
@@ -247,17 +262,16 @@ def create_export(
 
 
 @router.get("/exports/{export_id}/download")
-def download_export(
+async def download_export(
     export_id: str,
     storage: Annotated[FileStorage, Depends(get_storage)],
     filename: str = "edited-copy.pdf",
-) -> FileResponse:
-    return FileResponse(
-        storage.export_path(export_id),
-        media_type="application/pdf",
-        filename=safe_pdf_filename(filename, "edited-copy.pdf"),
-        headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"},
-    )
+    proxy: bool = False,
+):
+    central_id = get_editor_service().export_file_id(export_id)
+    if not central_id:
+        raise HTTPException(404, "export not found")
+    return await FileServiceClient().content_response(central_id, download=not proxy)
 
 
 url_import_slots = asyncio.Semaphore(2)
@@ -273,15 +287,20 @@ async def import_file_from_url(request: URLImportRequest):
 async def _import_url(request: URLImportRequest):
     limits = {
         "document": settings.max_upload_mb * 1024 * 1024,
-        "image": IMAGE_MAX_BYTES, "watermark": WATERMARK_MAX_BYTES,
+        "image": IMAGE_MAX_BYTES,
+        "watermark": WATERMARK_MAX_BYTES,
     }
     remote = await fetch_file(
-        request.file_url, request.filename, max_bytes=limits[request.kind],
+        request.file_url,
+        request.filename,
+        max_bytes=limits[request.kind],
         timeout_seconds=settings.url_import_timeout_seconds,
         allowed_hosts=settings.url_import_allowed_hosts,
     )
     upload = UploadFile(
-        file=remote.file, filename=remote.filename, size=remote.size,
+        file=remote.file,
+        filename=remote.filename,
+        size=remote.size,
         headers=Headers({"content-type": remote.content_type}),
     )
     try:

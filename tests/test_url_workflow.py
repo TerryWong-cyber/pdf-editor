@@ -1,21 +1,19 @@
 import io
-from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from test_mcp_api import call, data
 
-from app import download_links
 from app.config import settings
 from app.routers import documents
 from app.url_files import RemoteFile
 
 
-def test_url_import_extract_and_signed_download(client, sample_pdf, monkeypatch):
+def test_url_import_copies_source_and_protects_export(client, sample_pdf, monkeypatch):
     monkeypatch.setattr(settings, "api_keys", {"alice": "alice-secret", "bob": "bob-secret"})
     auth = {"Authorization": "Bearer alice-secret"}
     streams = []
 
     async def fetch(url, filename, **kwargs):
-        assert url == "https://cloud.example/input.pdf?signature=source"
+        assert url == "https://oss.toolup.cn/file/old/input.pdf?signature=source"
         stream = io.BytesIO(sample_pdf.read_bytes())
         streams.append(stream)
         return RemoteFile(
@@ -28,7 +26,7 @@ def test_url_import_extract_and_signed_download(client, sample_pdf, monkeypatch)
             client,
             "import_file_from_url",
             {
-                "file_url": "https://cloud.example/input.pdf?signature=source",
+                "file_url": "https://oss.toolup.cn/file/old/input.pdf?signature=source",
             },
             auth,
         )
@@ -54,27 +52,16 @@ def test_url_import_extract_and_signed_download(client, sample_pdf, monkeypatch)
     assert artifact["size_bytes"] > 0
     assert artifact["expires_at"]
     assert "alice-secret" not in artifact["file_url"]
-    response = client.get(artifact["file_url"])
-    assert response.status_code == 200
-    assert response.content.startswith(b"%PDF-")
-    assert len(response.content) == artifact["size_bytes"]
-    assert client.get(result["download_url"]).status_code == 401  # legacy URL still requires auth
+    assert imported["file_id"] != artifact["file_id"]
+    response = client.get(result["download_url"], headers=auth)
+    assert response.status_code == 200 and response.content.startswith(b"%PDF-")
+    assert client.get(result["download_url"]).status_code == 401
     assert (
         client.get(
             result["download_url"], headers={"Authorization": "Bearer bob-secret"}
         ).status_code
         == 404
     )
-    parts = urlsplit(artifact["file_url"])
-    query = parse_qs(parts.query, keep_blank_values=True)
-    query["filename"] = ["tampered.pdf"]
-    tampered = urlunsplit(parts._replace(query=urlencode(query, doseq=True)))
-    assert client.get(tampered).status_code == 401
-    assert client.get(artifact["file_url"] + "&signature=duplicate").status_code == 401
-    assert client.get(artifact["file_url"].replace(result["id"], imported["id"])).status_code == 401
-    expires = int(parse_qs(parts.query)["expires"][0])
-    monkeypatch.setattr(download_links.time, "time", lambda: expires + 1)
-    assert client.get(artifact["file_url"]).status_code == 401
 
 
 def test_rest_url_import_validates_pdf_and_cleans_up(client, monkeypatch):
@@ -120,3 +107,20 @@ def test_url_image_and_watermark_import(client, monkeypatch):
         assert imported["id"]
         endpoint = "images" if kind == "image" else "watermarks"
         assert client.get(f"/api/v1/{endpoint}/{imported['id']}/preview").status_code == 200
+
+
+def test_asset_previews_use_file_service_and_deny_revoked_files(client, file_service):
+    from PIL import Image
+
+    image = io.BytesIO()
+    Image.new("RGB", (10, 10), "blue").save(image, "PNG")
+    for endpoint in ("images", "watermarks"):
+        response = client.post(
+            f"/api/v1/{endpoint}", files={"file": ("asset.png", image.getvalue(), "image/png")}
+        )
+        assert response.status_code == 201
+        asset = response.json()
+        preview = f"/api/v1/{endpoint}/{asset['id']}/preview"
+        assert client.get(preview).content.startswith(b"\x89PNG")
+        file_service.revoked.add(asset["file_id"])
+        assert client.get(preview).status_code == 404

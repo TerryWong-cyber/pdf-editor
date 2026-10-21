@@ -11,6 +11,8 @@ class PageMetadata(BaseModel):
 
 
 class DocumentMetadata(BaseModel):
+    file_id: str | None = None
+    files: list[dict] = Field(default_factory=list)
     id: str
     filename: str
     page_count: int
@@ -343,6 +345,8 @@ class TextEditResult(BaseModel):
 
 
 class FileArtifact(BaseModel):
+    file_id: str
+    sha256: str | None = None
     file_url: str
     filename: str
     mime_type: str
@@ -367,6 +371,8 @@ class ExportResponse(BaseModel):
 
 
 class WatermarkMetadata(BaseModel):
+    file_id: str | None = None
+    files: list[dict] = Field(default_factory=list)
     id: str
     filename: str
     width: int
@@ -375,6 +381,8 @@ class WatermarkMetadata(BaseModel):
 
 
 class ImageAssetMetadata(BaseModel):
+    file_id: str | None = None
+    files: list[dict] = Field(default_factory=list)
     id: str
     filename: str
     width: int

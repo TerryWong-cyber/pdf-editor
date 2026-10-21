@@ -413,20 +413,16 @@ New configuration:
 # JSON list of exact private storage hosts (no ports or wildcards); public hosts need no entry
 PDF_EDITOR_URL_IMPORT_ALLOWED_HOSTS=["files.internal","192.168.3.67"]
 PDF_EDITOR_URL_IMPORT_TIMEOUT_SECONDS=120
-PDF_EDITOR_DOWNLOAD_URL_TTL_SECONDS=3600
-# At least 32 random characters; share across workers/restarts
-PDF_EDITOR_DOWNLOAD_SIGNING_KEY=replace-with-at-least-32-random-characters
 ```
 
 The URL import byte limit is the existing document/image/watermark upload limit. Imports are
 limited to two concurrent downloads per process. Downloads do not use ambient proxy settings.
 Configure `PDF_EDITOR_PUBLIC_BASE_URL` to a downstream-accessible origin/prefix.
-Exports now include `files[]` with `file_url`, `filename`, `mime_type`, `size_bytes`, and ISO UTC
-`expires_at`. MCP resource links point to the signed URL. Legacy `download_url` stays compatible
-and keeps its Bearer authentication. Signed URLs grant only GET access to one export under its
-original identity; changing the filename, export, owner, expiry or signature invalidates the link.
-They grant no editing/API access and should be handled as temporary credentials.
-Without a configured signing key a process-local random key is used; restart invalidates old links
-and multiple workers cannot share them. The signing key is independent of API keys. Changing it
-revokes old links. Signed URL expiry does not delete the export; export again to get a fresh URL.
-No cloud storage account or permanent cloud-file writeback is configured by this change.
+Exports include `files[]` with stable File Service `file_id`, short-lived `file_url`, filename,
+MIME type, size and expiry. Both accepted inputs and exported results are uploaded to File Service.
+The stable business download route checks File Service permissions and streams its content;
+`proxy=true` enables inline display for printing. Temporary local processing files are not a download fallback.
+
+## File Service integration
+
+所有文件持久化与下载均经过 file-service，配置见 [文件服务接入](docs/file-service-integration.md)。

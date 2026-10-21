@@ -17,6 +17,7 @@ from pydantic import Field
 from app.agent_schemas import AgentExportRequest, AgentPage, ExportArtifact, SpanReplacement
 from app.config import settings
 from app.dependencies import get_editor_service
+from app.file_service_client import FileServiceError
 from app.routers.documents import import_file_from_url as import_url
 from app.schemas import URLImportRequest
 
@@ -72,6 +73,16 @@ def create_mcp_server() -> FastMCP:
         async with concurrency:
             try:
                 return await asyncio.to_thread(operation)
+            except FileServiceError as error:
+                raise ToolError(
+                    json.dumps(
+                        {
+                            "status": error.status,
+                            "detail": error.code,
+                            **({"file_id": error.file_id} if hasattr(error, "file_id") else {}),
+                        }
+                    )
+                ) from None
             except HTTPException as error:
                 raise ToolError(
                     json.dumps(
@@ -104,7 +115,8 @@ def create_mcp_server() -> FastMCP:
                     name=artifact["filename"],
                     uri=(
                         artifact["files"][0]["file_url"]
-                        if artifact["files"] else artifact["download_url"]
+                        if artifact["files"]
+                        else artifact["download_url"]
                     ),
                     mimeType="application/pdf",
                     description="Generated PDF; signed URL is readable until files[].expires_at.",
@@ -112,9 +124,13 @@ def create_mcp_server() -> FastMCP:
             ],
         )
 
-    @server.tool(annotations=ToolAnnotations(
-        readOnlyHint=False, destructiveHint=False, openWorldHint=True,
-    ))
+    @server.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            openWorldHint=True,
+        )
+    )
     async def import_file_from_url(
         file_url: Annotated[str, Field(min_length=1, max_length=16384)],
         filename: Annotated[str | None, Field(min_length=1, max_length=180)] = None,
@@ -130,6 +146,9 @@ def create_mcp_server() -> FastMCP:
             return await import_url(
                 URLImportRequest(file_url=file_url, filename=filename, kind=kind)
             )
+        except FileServiceError as exc:
+            raise ToolError(json.dumps({"status": exc.status, "detail": exc.code,
+                **({"file_id": exc.file_id} if hasattr(exc, "file_id") else {})})) from None
         except HTTPException as exc:
             raise ToolError(f"HTTP {exc.status_code}: {exc.detail}") from exc
 
@@ -168,7 +187,8 @@ def create_mcp_server() -> FastMCP:
                 "guaranteed preservation of links/bookmarks/forms/annotations",
             ],
             "url_import": {
-                "tool": "import_file_from_url", "kinds": ["document", "image", "watermark"],
+                "tool": "import_file_from_url",
+                "kinds": ["document", "image", "watermark"],
                 "timeout_seconds": settings.url_import_timeout_seconds,
                 "private_hosts": "explicit server allowlist required",
             },
