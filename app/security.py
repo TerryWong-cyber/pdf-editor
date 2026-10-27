@@ -16,7 +16,7 @@ class IdentityMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or scope["path"] == "/health":
+        if scope["type"] != "http" or (scope["path"] == "/health" or scope["path"].startswith("/internal/task-tracking/")):
             await self.app(scope, receive, send)
             return
         owner = None

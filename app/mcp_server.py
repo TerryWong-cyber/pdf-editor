@@ -16,6 +16,7 @@ from pydantic import Field
 
 from app.agent_schemas import AgentExportRequest, AgentPage, ExportArtifact, SpanReplacement
 from app.config import settings
+from app.tracking import tracking
 from app.dependencies import get_editor_service
 from app.file_service_client import FileServiceError
 from app.routers.documents import import_file_from_url as import_url
@@ -72,7 +73,9 @@ def create_mcp_server() -> FastMCP:
     async def run(operation: Callable[[], Any]):
         async with concurrency:
             try:
-                return await asyncio.to_thread(operation)
+                request = server.get_context().request_context.request
+                with tracking.incoming(dict(request.headers) if request is not None else {}):
+                    return await asyncio.to_thread(operation)
             except FileServiceError as error:
                 raise ToolError(
                     json.dumps(

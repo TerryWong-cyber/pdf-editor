@@ -12,6 +12,7 @@ from fastapi import HTTPException, UploadFile
 
 from app.agent_schemas import AgentExportRequest, AgentSourcePage, SpanReplacement
 from app.config import settings
+from app.tracking import tracking
 from app.file_service_client import FileServiceClient
 from app.schemas import (
     DocumentMetadata,
@@ -131,6 +132,7 @@ class EditorService:
                 if page.page_number > metadata.page_count:
                     raise HTTPException(422, f"page {page.page_number} does not exist")
 
+    @tracking.tracked("PDF 导出")
     def export(self, request: ExportRequest) -> ExportResponse:
         self.pdf.validate_sources(request.pages)
         export_id, destination = self.storage.allocate_export()

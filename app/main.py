@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.config import settings
+from app.tracking import tracking
 from app.dependencies import get_storage
 from app.file_service_client import FileServiceError
 from app.routers.documents import router
@@ -46,6 +47,7 @@ def create_app() -> FastAPI:
             },
         )
 
+    tracking.install(application)
     application.add_middleware(IdentityMiddleware)
     application.add_middleware(
         CORSMiddleware,
