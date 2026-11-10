@@ -3,6 +3,8 @@ from pathlib import Path
 
 from app.config import settings
 from app.security import principal
+from app.service_identity import delegated_user_id
+import hashlib
 from app.services.font_resolver import FontResolver
 from app.services.pdf_service import PdfService
 from app.services.storage import FileStorage
@@ -14,7 +16,8 @@ def _storage_for_root(root: Path) -> FileStorage:
 
 
 def get_storage() -> FileStorage:
-    owner = principal.get()
+    user = delegated_user_id()
+    owner = hashlib.sha256(("tools-platform:user:" + user).encode()).hexdigest() if user else principal.get()
     root = settings.data_dir.resolve()
     if owner is not None:
         root = root / "owners" / owner

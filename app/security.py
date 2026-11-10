@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from starlette.responses import JSONResponse
 
 from app.config import settings
+from app.service_identity import delegated_user_id
 
 principal: ContextVar[str | None] = ContextVar("pdf_editor_principal", default=None)
 
@@ -20,7 +21,7 @@ class IdentityMiddleware:
             await self.app(scope, receive, send)
             return
         owner = None
-        if settings.api_keys and scope["method"] != "OPTIONS":
+        if delegated_user_id() is None and settings.api_keys and scope["method"] != "OPTIONS":
             headers = dict(scope["headers"])
             authorization = headers.get(b"authorization", b"").decode("latin-1")
             scheme, _, token = authorization.partition(" ")

@@ -47,8 +47,11 @@ def create_app() -> FastAPI:
             },
         )
 
-    tracking.install(application)
+    tracking.install(application, user_auth=False)
     application.add_middleware(IdentityMiddleware)
+    from app.service_identity import UserContextMiddleware
+    import os
+    application.add_middleware(UserContextMiddleware, token=lambda scope: tracking.token if scope["path"].startswith("/internal/task-tracking/") else os.getenv("INTERNAL_SERVICE_TOKEN", "") or tracking.token)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
