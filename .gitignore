@@ -7,5 +7,6 @@ __pycache__/
 data/
 .env
 .env.docker
+.env.task-service
 .idea/
 .DS_Store
